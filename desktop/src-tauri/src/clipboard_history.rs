@@ -337,6 +337,26 @@ fn is_expired(entry: &ClipEntry, now_ms: i64) -> bool {
     !entry.favorite && now_ms.saturating_sub(entry.copied_at) > MAX_AGE_MS
 }
 
+/// Applies only the aggregate text budget, for edits that do not otherwise
+/// need the age, item-count or image-budget trimming performed by `trim`.
+/// Favorites are exempt, and entries are already ordered newest first.
+fn trim_text_budget(entries: &mut Vec<ClipEntry>) {
+    let mut kept = 0;
+    let mut text_bytes = 0;
+    entries.retain(|entry| {
+        if entry.favorite {
+            return true;
+        }
+        let text_after = text_bytes + entry.text.len();
+        if kept > 0 && text_after > MAX_TEXT_BYTES_TOTAL {
+            return false;
+        }
+        text_bytes = text_after;
+        kept += 1;
+        true
+    });
+}
+
 /// Applies the age limit, the item cap, the text budget and the image disk
 /// budget to everything but the favorites. Newest first, so what goes is the
 /// oldest. The newest image is always kept: it is what the user just copied.
@@ -614,7 +634,14 @@ impl ClipboardHistory {
     }
 
     fn edit(&self, id: u64, text: String) -> Result<(), String> {
-        self.update(|entries| edit_text(entries, id, text))
+        self.update(|entries| {
+            edit_text(entries, id, text)?;
+            // Editing can grow a valid item past the aggregate history budget.
+            // Apply the same newest-first, favorites-exempt text limit as copies
+            // without also expiring old entries or trimming images.
+            trim_text_budget(entries);
+            Ok(())
+        })
     }
 
     /// Turning history off deletes favorites too: off means nothing kept.
