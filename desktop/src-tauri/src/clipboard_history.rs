@@ -2073,7 +2073,8 @@ mod tests {
     #[test]
     fn editing_an_entry_reapplies_the_aggregate_text_budget() {
         let dir = tempfile::tempdir().unwrap();
-        let history = ClipboardHistory::load(Some(dir.path().join(FILE_NAME)), true);
+        let path = dir.path().join(FILE_NAME);
+        let history = ClipboardHistory::load(Some(path.clone()), true);
         let now = now_ms();
         let fits = MAX_TEXT_BYTES_TOTAL / MAX_TEXT_BYTES;
         {
@@ -2109,6 +2110,11 @@ mod tests {
         );
         assert_eq!(after.first().map(|entry| entry.id), Some(edited_id));
         assert_eq!(after.len(), fits);
+
+        // The retained history, not just the in-memory copy, respects the
+        // budget after a restart.
+        let reloaded = ClipboardHistory::load(Some(path), true);
+        assert_eq!(reloaded.snapshot(), after);
     }
 
     #[test]
