@@ -551,6 +551,12 @@ fn modifier_keys(key: TalkKey, flags: u64) -> Option<(bool, bool)> {
     })
 }
 
+/// Whether a modifier alongside this Talk key makes the press a shortcut.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn shortcut_modifier_chord(key: TalkKey, flags: u64) -> bool {
+    modifier_keys(key, flags).is_some_and(|(_, chord)| chord)
+}
+
 /// The talk key a single press stands for, from the flags and the keycodes
 /// held, for Settings → Shortcuts. `Err` names a key that cannot talk.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -768,8 +774,14 @@ mod mac {
         let flags = flags();
         let (trigger, chord) = match key {
             TalkKey::Off => (false, false),
-            TalkKey::Fn => (down(KVK_FUNCTION) || flags & FN_FLAG != 0, false),
-            TalkKey::Function(_) => (key.keycode().is_some_and(down), false),
+            TalkKey::Fn => (
+                down(KVK_FUNCTION) || flags & FN_FLAG != 0,
+                shortcut_modifier_chord(key, flags),
+            ),
+            TalkKey::Function(_) => (
+                key.keycode().is_some_and(down),
+                shortcut_modifier_chord(key, flags),
+            ),
             modifier => modifier_keys(modifier, flags).unwrap_or((false, false)),
         };
         if !trigger && !in_take {
@@ -1441,6 +1453,20 @@ mod tests {
         assert_eq!(modifier_keys(TalkKey::RightShift, 0x60105), Some((true, false)));
         assert_eq!(modifier_keys(TalkKey::RightShift, 0x120104), Some((true, true)));
         assert_eq!(modifier_keys(TalkKey::Fn, 0x800100), None);
+    }
+
+    #[test]
+    fn fn_and_function_talk_keys_reject_command_option_and_shift_chords() {
+        for key in [TalkKey::Fn, TalkKey::Function(1)] {
+            for flag in [SHIFT_FLAG, OPTION_FLAG, COMMAND_FLAG] {
+                assert!(
+                    shortcut_modifier_chord(key, flag),
+                    "{key:?} must treat modifier flag {flag:#x} as a shortcut"
+                );
+            }
+            assert!(!shortcut_modifier_chord(key, CONTROL_FLAG));
+            assert!(!shortcut_modifier_chord(key, 0));
+        }
     }
 
     #[test]
