@@ -2044,6 +2044,47 @@ mod tests {
     }
 
     #[test]
+    fn editing_an_entry_reapplies_the_aggregate_text_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = ClipboardHistory::load(Some(dir.path().join(FILE_NAME)), true);
+        let now = now_ms();
+        let fits = MAX_TEXT_BYTES_TOTAL / MAX_TEXT_BYTES;
+        {
+            let mut entries = history.entries.lock();
+            for i in 0..fits {
+                push_entry(
+                    &mut entries,
+                    format!("{i:05}{}", "x".repeat(MAX_TEXT_BYTES - 5)),
+                    None,
+                    now + i as i64,
+                );
+            }
+            // This small newest entry fits in the remaining aggregate budget.
+            push_entry(&mut entries, "s".repeat(1_000), None, now + fits as i64);
+        }
+
+        let before = history.snapshot();
+        assert_eq!(before.len(), fits + 1);
+        let edited_id = before[0].id;
+        // The per-entry maximum is valid, but increasing this entry pushes
+        // the aggregate non-favorite text beyond MAX_TEXT_BYTES_TOTAL.
+        history.edit(edited_id, "y".repeat(MAX_TEXT_BYTES)).unwrap();
+
+        let after = history.snapshot();
+        let text_bytes = after
+            .iter()
+            .filter(|entry| !entry.favorite)
+            .map(|entry| entry.text.len())
+            .sum::<usize>();
+        assert!(
+            text_bytes <= MAX_TEXT_BYTES_TOTAL,
+            "edited history uses {text_bytes} bytes, exceeding the {MAX_TEXT_BYTES_TOTAL}-byte budget"
+        );
+        assert_eq!(after.first().map(|entry| entry.id), Some(edited_id));
+        assert_eq!(after.len(), fits);
+    }
+
+    #[test]
     fn images_dropped_for_the_budget_leave_room_for_text() {
         let mut entries = Vec::new();
         for i in 0..MAX_ENTRIES - 2 {
