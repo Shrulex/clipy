@@ -554,7 +554,15 @@ fn modifier_keys(key: TalkKey, flags: u64) -> Option<(bool, bool)> {
 /// Whether a modifier alongside this Talk key makes the press a shortcut.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn shortcut_modifier_chord(key: TalkKey, flags: u64) -> bool {
-    modifier_keys(key, flags).is_some_and(|(_, chord)| chord)
+    match key {
+        // Fn and F1–F20 are not modifier keys, so modifier virtual keycodes
+        // are excluded from read_keys' other-key scan. Explicitly recognize
+        // Command, Option and Shift here; Control remains free for Flare.
+        TalkKey::Fn | TalkKey::Function(_) => {
+            flags & (SHIFT_FLAG | OPTION_FLAG | COMMAND_FLAG) != 0
+        }
+        _ => modifier_keys(key, flags).is_some_and(|(_, chord)| chord),
+    }
 }
 
 /// The talk key a single press stands for, from the flags and the keycodes
