@@ -391,6 +391,20 @@ mod tests {
     }
 
     #[test]
+    fn checking_an_action_preserves_trailing_markdown_hard_break_spaces() {
+        let mut m = with_notes();
+        let input = "## Action items\n- Ship the report  \n- Call support\n\n## Discussion\nMore detail.";
+        m.notes.as_mut().unwrap().markdown = input.into();
+        assert!(m.set_action_done(0, true));
+        let notes = m.notes.unwrap();
+        assert_eq!(
+            notes.markdown,
+            input.replacen("- Ship", "- [x] Ship", 1)
+        );
+        assert!(notes.action_items[0].done);
+    }
+
+    #[test]
     fn ticking_an_action_item_updates_the_markdown() {
         let mut m = with_notes();
         assert!(m.set_action_done(1, true));
