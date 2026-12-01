@@ -1,8 +1,8 @@
 name: M09 temporary meeting regression
 on:
-  push:
-    branches:
-      - m09/preserve-action-item-trailing-spaces
+  pull_request:
+    paths:
+      - desktop/src-tauri/crates/clipy-local-meetings/**
 permissions:
   contents: read
 jobs:
