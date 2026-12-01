@@ -337,6 +337,26 @@ fn is_expired(entry: &ClipEntry, now_ms: i64) -> bool {
     !entry.favorite && now_ms.saturating_sub(entry.copied_at) > MAX_AGE_MS
 }
 
+/// Applies only the aggregate text budget, for edits that do not otherwise
+/// need the age, item-count or image-budget trimming performed by `trim`.
+/// Favorites are exempt, and entries are already ordered newest first.
+fn trim_text_budget(entries: &mut Vec<ClipEntry>) {
+    let mut kept = 0;
+    let mut text_bytes = 0;
+    entries.retain(|entry| {
+        if entry.favorite {
+            return true;
+        }
+        let text_after = text_bytes + entry.text.len();
+        if kept > 0 && text_after > MAX_TEXT_BYTES_TOTAL {
+            return false;
+        }
+        text_bytes = text_after;
+        kept += 1;
+        true
+    });
+}
+
 /// Applies the age limit, the item cap, the text budget and the image disk
 /// budget to everything but the favorites. Newest first, so what goes is the
 /// oldest. The newest image is always kept: it is what the user just copied.
@@ -616,7 +636,14 @@ impl ClipboardHistory {
     }
 
     fn edit(&self, id: u64, text: String) -> Result<(), String> {
-        self.update(|entries| edit_text(entries, id, text))
+        self.update(|entries| {
+            edit_text(entries, id, text)?;
+            // Editing can grow a valid item past the aggregate history budget.
+            // Apply the same newest-first, favorites-exempt text limit as copies
+            // without also expiring old entries or trimming images.
+            trim_text_budget(entries);
+            Ok(())
+        })
     }
 
     /// Turning history off deletes favorites too: off means nothing kept.
@@ -2114,6 +2141,53 @@ mod tests {
         assert_eq!(ids_of(&entries), ["", "first"]);
         assert_eq!(entries[1].id, second);
         assert!(entries[1].favorite);
+    }
+
+    #[test]
+    fn editing_an_entry_reapplies_the_aggregate_text_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let history = ClipboardHistory::load(Some(path.clone()), true);
+        let now = now_ms();
+        let fits = MAX_TEXT_BYTES_TOTAL / MAX_TEXT_BYTES;
+        {
+            let mut entries = history.entries.lock();
+            for i in 0..fits {
+                push_entry(
+                    &mut entries,
+                    format!("{i:05}{}", "x".repeat(MAX_TEXT_BYTES - 5)),
+                    None,
+                    now + i as i64,
+                );
+            }
+            // This small newest entry fits in the remaining aggregate budget.
+            push_entry(&mut entries, "s".repeat(1_000), None, now + fits as i64);
+        }
+
+        let before = history.snapshot();
+        assert_eq!(before.len(), fits + 1);
+        let edited_id = before[0].id;
+        // The per-entry maximum is valid, but increasing this entry pushes
+        // the aggregate non-favorite text beyond MAX_TEXT_BYTES_TOTAL.
+        history.edit(edited_id, "y".repeat(MAX_TEXT_BYTES)).unwrap();
+
+        let after = history.snapshot();
+        let text_bytes = after
+            .iter()
+            .filter(|entry| !entry.favorite)
+            .map(|entry| entry.text.len())
+            .sum::<usize>();
+        assert!(
+            text_bytes <= MAX_TEXT_BYTES_TOTAL,
+            "edited history uses {text_bytes} bytes, exceeding the {MAX_TEXT_BYTES_TOTAL}-byte budget"
+        );
+        assert_eq!(after.first().map(|entry| entry.id), Some(edited_id));
+        assert_eq!(after.len(), fits);
+
+        // The retained history, not just the in-memory copy, respects the
+        // budget after a restart.
+        let reloaded = ClipboardHistory::load(Some(path), true);
+        assert_eq!(reloaded.snapshot(), after);
     }
 
     #[test]
