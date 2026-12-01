@@ -224,6 +224,33 @@ fn a_cancel_during_a_failing_piece_is_a_cancel_not_a_gap() {
 }
 
 #[test]
+fn hosted_chunking_does_not_skip_quiet_speech_as_silence() {
+    let server = TestServer::start(|_| {
+        Reply::json(
+            200,
+            json!({ "segments": [{ "start": 0.5, "end": 1.5, "text": "piece" }] }),
+        )
+    });
+    // A synthetic low-gain recording: speech at about -48 dBFS and two pauses.
+    let mut pcm = audio(25.0, &[(9.0, 10.5), (19.0, 20.5)]);
+    for sample in &mut pcm {
+        *sample *= 0.01;
+    }
+    let cancel = CancelToken::new();
+    let input = AudioInput::new(&pcm, &cancel);
+    let max = 44 + 32_000 * 12;
+
+    let transcript = openai::transcribe(&input, &server.base(), "", "m", Some(max)).unwrap();
+
+    assert_eq!(
+        server.requests().len(),
+        3,
+        "quiet speech must still be sent in all three chunks"
+    );
+    assert_eq!(transcript.segments.len(), 3);
+}
+
+#[test]
 fn plain_text_answer_becomes_one_segment() {
     let server = TestServer::start(|_| Reply::json(200, json!({ "text": " just text " })));
     let pcm = audio(4.0, &[]);

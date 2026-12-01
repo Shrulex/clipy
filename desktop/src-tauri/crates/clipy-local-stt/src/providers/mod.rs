@@ -179,11 +179,78 @@ pub fn transcribe_with_provider(
     }
 }
 
-/// What every hosted engine is handed: the samples and a way to find their silences.
+/// Silence spans for a hosted recording. The split threshold finds ordinary
+/// pauses; the stricter no-speech threshold protects quiet speech from being
+/// discarded when the recording level is low.
+struct HostedSilences {
+    split: Vec<SilenceSpan>,
+    no_speech: Vec<SilenceSpan>,
+    quiet: bool,
+}
+
+/// Twenty-millisecond frames, matching the desktop local-model path.
+const LEVEL_FRAME_SAMPLES: usize = (SAMPLE_RATE / 50) as usize;
+/// Cap unusually loud frames at the 90th percentile when measuring level.
+const LEVEL_CAP_QUANTILE: f64 = 0.9;
+const QUIET_LEVEL_DB: f64 = -35.0;
+
+/// Mean power in dBFS, with the loudest 10% of frames capped so a brief
+/// transient cannot make an otherwise quiet recording look normal-level.
+fn recording_level_db(pcm: &[f32]) -> Option<f64> {
+    let powers: Vec<(f64, usize)> = pcm
+        .chunks(LEVEL_FRAME_SAMPLES)
+        .map(|frame| {
+            let sum: f64 = frame
+                .iter()
+                .map(|&sample| (sample as f64) * (sample as f64))
+                .sum();
+            (sum / frame.len() as f64, frame.len())
+        })
+        .collect();
+    let mut live: Vec<f64> = powers
+        .iter()
+        .map(|power| power.0)
+        .filter(|&power| power > 0.0)
+        .collect();
+    if live.is_empty() {
+        return None;
+    }
+    let rank = ((live.len() as f64 * LEVEL_CAP_QUANTILE).ceil() as usize)
+        .clamp(1, live.len())
+        - 1;
+    let (_, cap, _) = live.select_nth_unstable_by(rank, f64::total_cmp);
+    let cap = *cap;
+    let capped_power: f64 = powers
+        .iter()
+        .map(|&(power, samples)| power.min(cap) * samples as f64)
+        .sum();
+    Some(10.0 * (capped_power / pcm.len() as f64).log10())
+}
+
+/// Port of the TypeScript silence-threshold policy. Normal recordings keep
+/// the existing -30 dB split threshold. For quiet recordings, splitting
+/// follows their level, and the stricter no-speech threshold avoids treating
+/// low-gain speech as silence.
+fn hosted_silence_thresholds(level_db: Option<f64>) -> (f64, f64, bool) {
+    let Some(level) = level_db.filter(|level| level.is_finite()) else {
+        return (SILENCE_NOISE_DB, -50.0, false);
+    };
+    let quiet = level < QUIET_LEVEL_DB;
+    let split_db = if quiet {
+        (level - 12.0).clamp(-70.0, SILENCE_NOISE_DB)
+    } else {
+        SILENCE_NOISE_DB
+    };
+    let no_speech_db = (level - 30.0).clamp(-80.0, -50.0);
+    (split_db, no_speech_db, quiet)
+}
+
+/// What every hosted engine is handed: the samples and level-aware silence
+/// spans, computed once and shared by all pieces.
 pub(crate) struct AudioInput<'a> {
     pub pcm: &'a [f32],
     pub cancel: &'a CancelToken,
-    silences: OnceCell<Vec<SilenceSpan>>,
+    silences: OnceCell<HostedSilences>,
 }
 
 impl<'a> AudioInput<'a> {
@@ -197,10 +264,16 @@ impl<'a> AudioInput<'a> {
     pub fn duration_sec(&self) -> f64 {
         duration_sec(self.pcm)
     }
-    /// Silence spans, computed once on first use.
-    pub fn silences(&self) -> &[SilenceSpan] {
-        self.silences
-            .get_or_init(|| detect_silences(self.pcm, SILENCE_NOISE_DB, SILENCE_MIN_SEC))
+    fn silences(&self) -> &HostedSilences {
+        self.silences.get_or_init(|| {
+            let (split_db, no_speech_db, quiet) =
+                hosted_silence_thresholds(recording_level_db(self.pcm));
+            HostedSilences {
+                split: detect_silences(self.pcm, split_db, SILENCE_MIN_SEC),
+                no_speech: detect_silences(self.pcm, no_speech_db, SILENCE_MIN_SEC),
+                quiet,
+            }
+        })
     }
     /// The whole recording as a 16-bit WAV.
     pub fn wav(&self) -> Vec<u8> {
@@ -258,18 +331,23 @@ pub(crate) fn run_in_pieces(
     mut run: impl FnMut(Vec<u8>, f64) -> Result<PieceOutput>,
 ) -> Result<(Vec<Segment>, Option<String>, Vec<Gap>)> {
     let total = input.duration_sec();
-    let silences: &[SilenceSpan] = if total > max_sec {
-        input.silences()
-    } else {
-        &[]
-    };
+    let silence_info = (total > max_sec).then(|| input.silences());
+    let split_silences: &[SilenceSpan] =
+        silence_info.map_or(&[], |info| info.split.as_slice());
+    let no_speech_silences: &[SilenceSpan] = silence_info.map_or(&[], |info| {
+        if info.quiet {
+            info.no_speech.as_slice()
+        } else {
+            info.split.as_slice()
+        }
+    });
     let opts = ChunkPlanOptions {
         target_sec,
         max_sec,
         overlap_sec: 0.0,
         min_sec: 15f64.min(target_sec / 2.0),
     };
-    let plan = plan_chunks(silences, total, &opts);
+    let plan = plan_chunks(split_silences, total, &opts);
     let mut pieces = Vec::new();
     let mut gaps = Vec::new();
     let mut language = None;
@@ -278,7 +356,7 @@ pub(crate) fn run_in_pieces(
         input.cancel.check()?;
         if plan.len() > 1
             && speech_sec_in(
-                silences,
+                no_speech_silences,
                 p.extract_start_sec,
                 p.extract_start_sec + p.extract_dur_sec,
             ) < 0.3
