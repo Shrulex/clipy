@@ -720,7 +720,7 @@ pub(crate) fn with_checkbox(line: &str, done: bool) -> String {
     // Keep trailing spaces: in Markdown, two of them make a hard line break.
     // Remove them only while finding the list marker and task text, then put
     // the exact suffix back after the new checkbox line.
-    let content = trimmed.trim_end_matches(|c| c == ' ' || c == '\t');
+    let content = trimmed.trim_end_matches([' ', '\t']);
     let trailing = &trimmed[content.len()..];
     let Some(rest) = bullet(content) else {
         return line.to_string();
