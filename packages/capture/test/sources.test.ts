@@ -317,6 +317,12 @@ describe("parseSourceId", () => {
     expect(() => parseSourceId("display:")).toThrow(/unknown capture source/);
     expect(() => parseSourceId("window:0xzz")).toThrow(/unknown capture source/);
   });
+
+  it("rejects display and window ids outside the safe integer range", () => {
+    expect(() => parseSourceId("display:9007199254740992")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("window:9007199254740993")).toThrow(/unknown capture source/);
+    expect(() => parseSourceId("window:0x20000000000001")).toThrow(/unknown capture source/);
+  });
 });
 
 /** A fake runner answering by command name. */
