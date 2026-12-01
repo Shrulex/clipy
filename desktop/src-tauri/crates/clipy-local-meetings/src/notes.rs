@@ -717,13 +717,18 @@ pub fn parse(markdown: &str) -> Parsed {
 pub(crate) fn with_checkbox(line: &str, done: bool) -> String {
     let trimmed = line.trim_start();
     let indent = &line[..line.len() - trimmed.len()];
-    let Some(rest) = bullet(trimmed) else {
+    // Keep trailing spaces: in Markdown, two of them make a hard line break.
+    // Remove them only while finding the list marker and task text, then put
+    // the exact suffix back after the new checkbox line.
+    let content = trimmed.trim_end_matches(|c| c == ' ' || c == '\t');
+    let trailing = &trimmed[content.len()..];
+    let Some(rest) = bullet(content) else {
         return line.to_string();
     };
-    let marker = trimmed[..trimmed.len() - trimmed[trimmed.len() - rest.len()..].len()].trim_end();
+    let marker = content[..content.len() - rest.len()].trim_end();
     let (text, _) = strip_checkbox(rest);
     let check = if done { "[x]" } else { "[ ]" };
-    format!("{indent}{marker} {check} {text}")
+    format!("{indent}{marker} {check} {text}{trailing}")
 }
 
 fn strip_checkbox(text: &str) -> (&str, bool) {
